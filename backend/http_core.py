@@ -12,9 +12,12 @@ from db import ensure_db
 from seed import seed_data
 from session_util import COOKIE, current_user, require_login, require_write
 from services.policy import policy_bundle
-from services import GATE_MOD
+from services import GATE_MOD, API_MAP
 
 FRONTEND = Path(os.environ.get("LAB_FRONTEND") or str(Path(__file__).resolve().parents[1] / "frontend"))
+
+# 单份试档十六进制上限：默认 1MiB 字节流（2MiB 个十六进制字符），压测畸形包也顶不破内存红线
+MAX_HEX_CHARS = int(os.environ.get("NESTPACK_MAX_HEX_CHARS") or str(2 * 1024 * 1024))
 
 
 def boot() -> None:
@@ -59,7 +62,10 @@ def _max_depth(body: dict | None):
 
 def _blob_from_body(body: dict | None):
     from services.nest_core import decode_hex
-    decoded = decode_hex(str((body or {}).get("hex") or ""))
+    raw_hex = str((body or {}).get("hex") or "")
+    if len(raw_hex) > MAX_HEX_CHARS:
+        return None, "试档超过上限 " + str(MAX_HEX_CHARS) + " 个十六进制字符，已按内存红线拒收"
+    decoded = decode_hex(raw_hex)
     if decoded.get("status") != "成功":
         return None, decoded.get("reason") or "十六进制无法解码"
     return decoded["data"], None
@@ -177,7 +183,34 @@ def handle(method: str, path: str, body: dict | None, cookies: dict, headers: di
             return json_bytes(result) + (None, None, None)
         return json_bytes({"error": "未知嵌套动作"}, 404) + (None, None, None)
 
-    from services import API_MAP
+    # 全链路口径：外层嗅探卡片 / 嵌套展开详情 / 内层核验列表共用同一份未闭阻断视图
+    if method == "GET" and path == "/api/chain/guard":
+        try:
+            require_login(req)
+        except PermissionError:
+            return json_bytes({"error": "未登录"}, 401) + (None, None, None)
+        from services.chain_guard import chain_overview
+        return json_bytes(chain_overview()) + (None, None, None)
+    if method == "POST" and path == "/api/chain/flush-blocks":
+        try:
+            user = require_write(req)
+        except PermissionError as exc:
+            return json_bytes({"error": str(exc)}, 403) + (None, None, None)
+        from services.chain_guard import flush_blocks
+        return json_bytes({"flushed": flush_blocks(), "actor": user["username"]}) + (None, None, None)
+    for chain_slug, chain_fn in (
+        ("outersniffs", "chain_view"),
+        ("nestjobs", "chain_view"),
+        ("inners", "chain_view"),
+    ):
+        if method == "GET" and path == "/api/" + chain_slug + "/chain":
+            try:
+                require_login(req)
+            except PermissionError:
+                return json_bytes({"error": "未登录"}, 401) + (None, None, None)
+            svc = import_module("services." + API_MAP[chain_slug])
+            return json_bytes(getattr(svc, chain_fn)()) + (None, None, None)
+
     for slug, mod_name in API_MAP.items():
         base = "/api/" + slug
         if path == base and method == "GET":
@@ -186,7 +219,13 @@ def handle(method: str, path: str, body: dict | None, cookies: dict, headers: di
             except PermissionError:
                 return json_bytes({"error": "未登录"}, 401) + (None, None, None)
             svc = import_module("services." + mod_name)
-            return json_bytes({"items": svc.list_items()}) + (None, None, None)
+            all_items = svc.list_items()
+            payload: dict = {"items": all_items}
+            # 内层核验：正式列表与未闭影子对象分账，影子不得混进正式列表
+            if slug == "inners":
+                payload["formal_items"] = [it for it in all_items if it.get("formal")]
+                payload["shadow_items"] = [it for it in all_items if it.get("chain_blocked")]
+            return json_bytes(payload) + (None, None, None)
         if path == base + "/summary" and method == "GET":
             try:
                 require_login(req)

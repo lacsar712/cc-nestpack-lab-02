@@ -40,6 +40,8 @@ KIND_NAMES = {
 }
 
 DEFAULT_MAX_DEPTH = 3
+# 单次展开允许解析的内层条数硬上限，畸形大声明也不会在内存里堆出无界列表
+MAX_INNER_ITEMS = 10000
 
 
 def crc32(data: bytes) -> int:
@@ -155,7 +157,14 @@ def parse_inners(body: bytes, expected: int) -> dict[str, Any]:
     items: list[dict[str, Any]] = []
     offset = 0
     idx = 0
-    while offset < len(body) and idx < max(expected, 1) * 4:
+    # 声明个数越过硬上限直接判展开失败，避免畸形声明牵着内存走
+    if expected > MAX_INNER_ITEMS:
+        return _fail(
+            "声明内层个数 " + str(expected) + " 越过硬上限 " + str(MAX_INNER_ITEMS),
+            status="展开失败",
+            items=items,
+        )
+    while offset < len(body) and idx < max(expected, 1) * 4 and len(items) < MAX_INNER_ITEMS:
         if offset + INNER_FIXED > len(body):
             return _fail("内层头截断", status="展开失败", items=items, offset=offset)
         kind, dtype, oid, pid, plen = struct.unpack(">BHIIH", body[offset : offset + INNER_FIXED])
@@ -262,9 +271,10 @@ def expand_nest(blob: bytes, max_depth: int = DEFAULT_MAX_DEPTH) -> dict[str, An
         return {
             "status": "外层未闭",
             "expand_ok": False,
-            "reason": "外层未闭已抽内层被禁止",
+            "reason": "外层未闭，禁止抽取内层",
             "header": header,
             "items": [],
+            "inner_count_effective": 0,
         }
     inners = parse_inners(outer["body"], int(header["inner_count"]))
     if inners.get("status") not in {"成功", None} and inners.get("status") != "成功":
@@ -508,7 +518,8 @@ def write_fixture_set(folder: Path) -> dict[str, int]:
     for name, blob in mapping.items():
         path = folder / name
         try:
-            if (not path.is_file()) or path.read_bytes() != blob:
+            # 先按大小快速判断，避免每次启动逐字节比较整份试档
+            if (not path.is_file()) or path.stat().st_size != len(blob) or path.read_bytes() != blob:
                 path.write_bytes(blob)
         except OSError:
             pass

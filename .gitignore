@@ -2,3 +2,5 @@ __pycache__/
 .pytest_cache/
 *.sqlite3
 data/
+# NEST1 试档由 seed.ensure_fixtures() 每次启动自动生成，不入库
+backend/fixtures/*.bin

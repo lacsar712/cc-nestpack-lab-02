@@ -2,11 +2,23 @@
 (function () {
   const api = "/api/inners";
   const title = "内层对象核验";
+  let chainData = null;
+  async function refreshChain() {
+    chainData = await NP.mountChainGuard("inners", "inners", "chain-banner", "action-form");
+  }
   async function refresh() {
     const rows = await NP.get(api);
-    NP.renderTable(document.getElementById("data-table"), rows.items || [], ['id', 'status', 'object_no', 'brief']);
+    const all = rows.items || [];
+    // 正式列表只放外层已闭链路的内层主行，未闭影子对象单独挂账，严禁混入
+    const formal = rows.formal_items || all.filter((it) => it.formal);
+    const shadows = rows.shadow_items || all.filter((it) => it.chain_blocked);
+    NP.renderTable(document.getElementById("data-table"), formal,
+      ['id', 'status', 'object_no', 'job_no', 'declared_type', 'block_reason', 'brief']);
+    NP.renderTable(document.getElementById("shadow-table"), shadows,
+      ['id', 'status', 'object_no', 'job_no', 'block_reason', 'brief']);
     const sum = await NP.get(api + "/summary");
     document.getElementById("summary-box").textContent = JSON.stringify(sum, null, 2);
+    await refreshChain();
   }
   function bind() {
     NP.wireChrome();

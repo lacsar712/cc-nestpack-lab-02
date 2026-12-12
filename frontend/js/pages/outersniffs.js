@@ -2,11 +2,17 @@
 (function () {
   const api = "/api/outersniffs";
   const title = "外层嗅探";
+  let chainData = null;
+  async function refreshChain() {
+    chainData = await NP.mountChainGuard("outersniffs", "outersniffs", "chain-banner", "action-form");
+  }
   async function refresh() {
     const rows = await NP.get(api);
-    NP.renderTable(document.getElementById("data-table"), rows.items || [], ['id', 'status', 'sniff_no', 'brief']);
+    const items = rows.items || [];
+    NP.renderTable(document.getElementById("data-table"), items, ['id', 'status', 'sniff_no', 'closed_flag', 'block_reason', 'brief']);
     const sum = await NP.get(api + "/summary");
     document.getElementById("summary-box").textContent = JSON.stringify(sum, null, 2);
+    await refreshChain();
   }
   function bind() {
     NP.wireChrome();

@@ -122,6 +122,14 @@ def connect() -> sqlite3.Connection:
     folder.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(folder / "nestpack.sqlite3")
     conn.row_factory = sqlite3.Row
+    # WAL 降低高频短连接的写锁竞争；temp_store=MEMORY 让压测期间的临时对象不落盘
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute("PRAGMA temp_store=MEMORY")
+        conn.execute("PRAGMA busy_timeout=5000")
+    except sqlite3.DatabaseError:
+        pass
     return conn
 
 

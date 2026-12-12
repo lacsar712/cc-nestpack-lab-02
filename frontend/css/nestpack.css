@@ -75,6 +75,18 @@ th, td { border-bottom: 1px solid var(--line); padding: 8px; text-align: left; f
 .chip { display: inline-block; padding: 2px 10px; border-radius: 999px; background: #1a4d44; font-size: .82rem; margin-right: 6px; }
 .chip.warn { background: #7f1d1d; color: #fecaca; }
 .chip.ok { background: #14532d; color: #bbf7d0; }
+/* 外层未闭全链路互斥横幅：未闭拒抽态与可抽内层态二选一，严禁并写 */
+.chain-banner { padding: 12px 14px; border-radius: 10px; margin: 10px 0; border: 1px solid var(--line); }
+.chain-banner.blocked { background: #6b2a22; color: #fee2e2; border-color: #b91c1c; }
+.chain-banner.allowed { background: #14532d; color: #dcfce7; border-color: #16a34a; }
+.chain-banner h3 { margin: 0 0 6px; font-size: .95rem; }
+.chain-banner ul { margin: 6px 0 0; padding-left: 18px; }
+.chain-banner li { margin: 3px 0; font-size: .86rem; }
+.chain-banner .rule { margin-top: 8px; font-size: .8rem; opacity: .85; }
+form.chain-locked { opacity: .55; }
+form.chain-locked input, form.chain-locked button, form.chain-locked select, form.chain-locked textarea {
+  pointer-events: none;
+}
 .login-wrap {
   min-height: 100vh;
   display: grid;

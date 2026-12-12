@@ -39,10 +39,13 @@ def snapshot(ref: str = "") -> dict[str, Any]:
             detail = detail + " · 引用=" + ref
         checks.append({"title": TITLES[key], "ok": ok, "detail": detail})
     from services.rules import rules_bundle
+    from services.chain_guard import chain_overview
+    chain = chain_overview()
     return {
         "ref": ref,
         "pages": pages,
         "rules": rules_bundle(),
+        "chain_guard": chain,
         "readiness": {"summary_zh": "嵌套展开链齐套概览", "checks": checks},
     }
 
@@ -71,6 +74,27 @@ def triage() -> dict[str, Any]:
             ).fetchone()["c"]
         if bad:
             items.append({"kind": "未闭合", "ref": title, "text": "有" + str(bad) + "条失败、过深、伪装或未过"})
+    # 未闭阻断全链路口径：嗅探卡片、展开详情、核验列表同源提示，两态互斥不并写
+    from services.chain_guard import chain_overview
+    overview = chain_overview()
+    for sniff in overview["open_sniffs"]:
+        items.append({
+            "kind": "外层未闭",
+            "ref": str(sniff.get("sniff_no") or ""),
+            "text": str(sniff.get("block_reason") or "外层未闭，禁止抽取内层"),
+        })
+    for job in overview["blocked_jobs"]:
+        items.append({
+            "kind": "拒抽态",
+            "ref": str(job.get("job_no") or ""),
+            "text": "展开详情内层个数不预填（有效个数=0），待封尾闭合后才切可抽内层",
+        })
+    if overview["shadow_count"]:
+        items.append({
+            "kind": "影子对象",
+            "ref": "内层对象核验",
+            "text": "有 " + str(overview["shadow_count"]) + " 条未闭衍生内层记录被挡在正式列表之外",
+        })
     from services.rules import all_rule_entries
     for entry in all_rule_entries():
         items.append({"kind": "规则提示", "ref": entry["slug"], "text": entry["hint"]})

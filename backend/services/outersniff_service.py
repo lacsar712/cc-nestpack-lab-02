@@ -5,12 +5,29 @@ from __future__ import annotations
 from typing import Any
 
 from db import audit, connect, now_iso
+from services import chain_guard
 from services.policy import validate_status
 
 TABLE = "outer_sniffs"
 TITLE = "外层嗅探"
 FIELDS = ['sniff_no', 'pack_code', 'outer_type', 'closed_flag']
 NUMERIC = []
+
+
+def _annotate_chain(item: dict[str, Any]) -> dict[str, Any]:
+    """嗅探卡片链路口径：外层未闭即拒抽态，和展开详情、核验列表互斥不并写。"""
+    if chain_guard._is_open_row(item):
+        item["chain_blocked"] = True
+        item["extraction_allowed"] = False
+        item["block_reason"] = chain_guard.BLOCK_OPEN_SNIFF.format(
+            sniff=item.get("sniff_no") or "",
+            pack=item.get("pack_code") or "未知",
+        )
+    else:
+        item["chain_blocked"] = False
+        item["extraction_allowed"] = True
+        item["block_reason"] = ""
+    return item
 
 
 def list_items(limit: int = 200) -> list[dict[str, Any]]:
@@ -20,7 +37,7 @@ def list_items(limit: int = 200) -> list[dict[str, Any]]:
     for row in rows:
         item = dict(row)
         item["brief"] = brief_line(item)
-        out.append(item)
+        out.append(_annotate_chain(item))
     return out
 
 
@@ -31,7 +48,7 @@ def get_item(item_id: int) -> dict[str, Any] | None:
         return None
     item = dict(row)
     item["brief"] = brief_line(item)
-    return item
+    return _annotate_chain(item)
 
 
 def brief_line(row: dict[str, Any]) -> str:
@@ -98,9 +115,14 @@ def summarize() -> dict[str, Any]:
     for row in rows:
         key = str(row.get("status") or "未知")
         by_status[key] = by_status.get(key, 0) + 1
+    open_rows = [row for row in rows if row.get("chain_blocked")]
+    overview = chain_guard.chain_overview()
     return {
         "title": TITLE,
         "total": len(rows),
+        "open_total": len(open_rows),
+        "extraction_allowed": overview["extraction_allowed"],
+        "open_block_reasons": [row.get("block_reason") for row in open_rows[:5]],
         "by_status": by_status,
         "briefs": [row.get("brief") for row in rows[:5]],
     }
@@ -112,8 +134,21 @@ def page_bundle() -> dict[str, Any]:
         "title": TITLE,
         "table": TABLE,
         "summary": summarize(),
-        "note": TITLE + "写口接在嵌套展开主链上，联读走 nest_gate。",
+        "chain": chain_guard.chain_overview(),
+        "note": TITLE + "写口接在嵌套展开主链上，联读走 nest_gate；外层未闭卡片直接点亮拒抽阻断。",
         "key_field": "sniff_no",
+    }
+
+
+def chain_view() -> dict[str, Any]:
+    """外层嗅探卡片未闭阻断数据源（与展开详情、核验列表同口径）。"""
+    overview = chain_guard.chain_overview()
+    return {
+        "extraction_allowed": overview["extraction_allowed"],
+        "open_sniffs": overview["open_sniffs"],
+        "blocked_jobs": overview["blocked_jobs"],
+        "shadow_count": overview["shadow_count"],
+        "rule": overview["rule"],
     }
 
 def osnf_check_01() -> str:

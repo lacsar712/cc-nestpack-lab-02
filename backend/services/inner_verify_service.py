@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from db import audit, connect, now_iso
+from services import chain_guard
 from services.policy import validate_status
 
 TABLE = "inner_objects"
@@ -13,15 +14,58 @@ FIELDS = ['object_no', 'job_no', 'declared_type', 'parent_ref']
 NUMERIC = []
 
 
+def _annotate_chain(item: dict[str, Any]) -> dict[str, Any]:
+    """按外层嗅探闭合边给内层主行打链路口径：未闭衍生的影子对象不进正式列表。"""
+    reason, _job, sniff = chain_guard.block_reason_for_job(str(item.get("job_no") or ""))
+    if reason:
+        item["chain_blocked"] = True
+        item["extraction_allowed"] = False
+        item["block_reason"] = reason
+        item["formal"] = False
+    else:
+        item["chain_blocked"] = False
+        item["extraction_allowed"] = True
+        item["block_reason"] = ""
+        item["formal"] = True
+        if sniff is not None:
+            item["sniff_status"] = sniff.get("status")
+            item["closed_flag"] = sniff.get("closed_flag")
+    return item
+
+
 def list_items(limit: int = 200) -> list[dict[str, Any]]:
     with connect() as conn:
         rows = conn.execute("SELECT * FROM " + TABLE + " ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
-    out = []
+    items = []
     for row in rows:
         item = dict(row)
         item["brief"] = brief_line(item)
+        items.append(item)
+    chain_map = chain_guard.job_chain_map([str(it.get("job_no") or "") for it in items])
+    out = []
+    for item in items:
+        link = chain_map.get(str(item.get("job_no") or ""))
+        if link and link.get("blocked"):
+            item["chain_blocked"] = True
+            item["extraction_allowed"] = False
+            item["block_reason"] = link.get("reason") or ""
+            item["formal"] = False
+        else:
+            item["chain_blocked"] = False
+            item["extraction_allowed"] = True
+            item["block_reason"] = ""
+            item["formal"] = True
+            sniff = (link or {}).get("sniff")
+            if sniff is not None:
+                item["sniff_status"] = sniff.get("status")
+                item["closed_flag"] = sniff.get("closed_flag")
         out.append(item)
     return out
+
+
+def formal_items(limit: int = 200) -> list[dict[str, Any]]:
+    """正式列表：只放外层已闭链路的内层主行，未闭影子对象一律剔除。"""
+    return [item for item in list_items(limit) if item.get("formal")]
 
 
 def get_item(item_id: int) -> dict[str, Any] | None:
@@ -31,7 +75,7 @@ def get_item(item_id: int) -> dict[str, Any] | None:
         return None
     item = dict(row)
     item["brief"] = brief_line(item)
-    return item
+    return _annotate_chain(item)
 
 
 def brief_line(row: dict[str, Any]) -> str:
@@ -52,24 +96,38 @@ def create_item(payload: dict[str, Any], actor: str) -> dict[str, Any]:
         except (TypeError, ValueError) as exc:
             raise ValueError(key + "必须是数字") from exc
     validate_status(TABLE, str(data.get("status") or ""))
-    data["created_at"] = now_iso()
-    data["updated_at"] = now_iso()
-    data["actor"] = actor or "system"
-    cols = FIELDS + ["status", "note", "actor", "created_at", "updated_at"]
-    values = [data.get(col) for col in cols]
-    placeholders = ", ".join("?" for _ in cols)
-    with connect() as conn:
-        cur = conn.execute(
-            "INSERT INTO " + TABLE + " (" + ", ".join(cols) + ") VALUES (" + placeholders + ")",
-            values,
-        )
-        conn.commit()
-        item_id = int(cur.lastrowid)
+    job_no = str(data.get("job_no") or "").strip()
+    object_no = str(data.get("object_no") or "").strip()
+    # 内层抽取入口：外层未闭彻底挡在门外，检查与落库持同一把链锁，双会话争抢也串行退回
+    with chain_guard.chain_lock():
+        reason, _job, _sniff = chain_guard.block_reason_for_job(job_no)
+        if reason:
+            chain_guard.record_block(TABLE, "blocked", "内层抽取退回：" + reason, actor)
+            raise ValueError(reason)
+        with connect() as conn:
+            dup = conn.execute(
+                "SELECT id FROM " + TABLE + " WHERE object_no=? LIMIT 1",
+                (object_no,),
+            ).fetchone()
+            if dup:
+                raise ValueError("对象号 " + object_no + " 已存在，内层主行不得互相覆盖")
+            data["created_at"] = now_iso()
+            data["updated_at"] = now_iso()
+            data["actor"] = actor or "system"
+            cols = FIELDS + ["status", "note", "actor", "created_at", "updated_at"]
+            values = [data.get(col) for col in cols]
+            placeholders = ", ".join("?" for _ in cols)
+            cur = conn.execute(
+                "INSERT INTO " + TABLE + " (" + ", ".join(cols) + ") VALUES (" + placeholders + ")",
+                values,
+            )
+            conn.commit()
+            item_id = int(cur.lastrowid)
     audit(TABLE, item_id, "create", TITLE + "写入", actor)
     item = get_item(item_id)
     if not item:
         raise ValueError("写入后读取失败")
-    return item
+    return _annotate_chain(item)
 
 
 def update_status(item_id: int, status: str, actor: str) -> dict[str, Any]:
@@ -79,6 +137,11 @@ def update_status(item_id: int, status: str, actor: str) -> dict[str, Any]:
     old = get_item(item_id)
     if not old:
         raise ValueError("记录不存在")
+    # 未闭链路的影子对象不得借状态改派混入正式核验口径
+    if old.get("chain_blocked") and status in ("核验通过", "已展开"):
+        reason = old.get("block_reason") or "外层未闭阻断，内层对象不得标核验通过"
+        chain_guard.record_block(TABLE, "blocked", "状态改派退回：" + reason, actor)
+        raise ValueError(reason)
     with connect() as conn:
         conn.execute(
             "UPDATE " + TABLE + " SET status=?, updated_at=? WHERE id=?",
@@ -98,11 +161,19 @@ def summarize() -> dict[str, Any]:
     for row in rows:
         key = str(row.get("status") or "未知")
         by_status[key] = by_status.get(key, 0) + 1
+    shadows = [row for row in rows if row.get("chain_blocked")]
+    formal = [row for row in rows if row.get("formal")]
+    overview = chain_guard.chain_overview()
     return {
         "title": TITLE,
         "total": len(rows),
+        "formal_total": len(formal),
+        "shadow_total": len(shadows),
+        "extraction_allowed": overview["extraction_allowed"],
+        "open_sniff_count": len(overview["open_sniffs"]),
+        "block_reasons": [row.get("block_reason") for row in shadows[:5]],
         "by_status": by_status,
-        "briefs": [row.get("brief") for row in rows[:5]],
+        "briefs": [row.get("brief") for row in formal[:5]],
     }
 
 
@@ -112,8 +183,22 @@ def page_bundle() -> dict[str, Any]:
         "title": TITLE,
         "table": TABLE,
         "summary": summarize(),
-        "note": TITLE + "写口接在嵌套展开主链上，联读走 nest_gate。",
+        "chain": chain_guard.chain_overview(),
+        "note": TITLE + "写口接在嵌套展开主链上，联读走 nest_gate；外层未闭时写口全量退回。",
         "key_field": "object_no",
+    }
+
+
+def chain_view() -> dict[str, Any]:
+    """内层核验页未闭拒抽态数据源（与外层嗅探卡片、展开详情同口径）。"""
+    overview = chain_guard.chain_overview()
+    return {
+        "extraction_allowed": overview["extraction_allowed"],
+        "open_sniffs": overview["open_sniffs"],
+        "blocked_jobs": overview["blocked_jobs"],
+        "shadow_objects": overview["shadow_objects"],
+        "shadow_count": overview["shadow_count"],
+        "rule": overview["rule"],
     }
 
 def innr_check_01() -> str:

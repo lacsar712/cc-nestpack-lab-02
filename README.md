@@ -34,3 +34,15 @@ docker compose up -d --build
 ```
 
 端口 15500。技术栈是 Sanic，多 HTML 真翻页，SQLite。
+
+## 外层闭合门闩（未闭拒抽）
+
+封尾未补齐、外层嗅探仍处“外层未闭”时，内层抽取入口全链路退回，口径唯一、两态互斥：
+
+- 内层对象核验写口（`POST /api/inners`）与嵌套展开写口（`POST /api/nestjobs`）一律 400 退回，内层主行不落库、展开详情不预填内层个数（有效个数=0）。
+- 外层嗅探卡片、嵌套展开详情、内层对象核验列表共用 `services/chain_guard.py` 的同一份判定，未闭拒抽态与可抽内层态严禁并写；封尾闭合后三页才一同切向可抽内层。
+- 未闭或断链衍生的内层记录标为影子对象（`formal=false`），只进 `shadow_items`，不混进正式列表。
+- 检查与落库共用进程级链锁 `CHAIN_LOCK`，双会话并发抢抽同一未闭容器时串行退回，主行不互相覆盖；同对象号唯一约束兜底。
+- 压测内存红线：单份试档十六进制受 `NESTPACK_MAX_HEX_CHARS`（默认 2MiB 字符）限制，内层解析条数受 `MAX_INNER_ITEMS` 限制，阻断事件走进程内有界环形缓冲（`deque(maxlen=200)`，可用 `POST /api/chain/flush-blocks` 归档），会话表受 `MAX_SESSIONS` 上限约束。
+- 链路口径查询：`GET /api/chain/guard` 与各页 `GET /api/{outersniffs,nestjobs,inners}/chain`。
+

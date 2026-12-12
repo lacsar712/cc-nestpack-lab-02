@@ -110,6 +110,66 @@ window.NP = {
     bar.classList.remove("hidden");
     bar.classList.toggle("err", !!err);
     bar.textContent = text;
+  },
+  /* 外层未闭全链路门闩：嗅探卡片 / 展开详情 / 核验列表同口径，拒抽态与可抽态互斥不并写 */
+  async chainGuard(slug) {
+    return this.get("/api/" + slug + "/chain");
+  },
+  renderChainBanner(el, data, kind) {
+    if (!el || !data) return;
+    const allowed = !!data.extraction_allowed;
+    const open = data.open_sniffs || [];
+    const jobs = data.blocked_jobs || [];
+    const shadows = data.shadow_objects || [];
+    if (allowed) {
+      el.innerHTML = '<div class="chain-banner allowed"><h3>外层封尾已闭合 · 可抽内层</h3>' +
+        '<div>当前没有外层未闭嗅探，核验列表与展开详情同处可抽内层态。</div>' +
+        '<div class="rule">' + (data.rule || "") + "</div></div>";
+      return;
+    }
+    let lis = "";
+    open.forEach((s) => {
+      lis += "<li><span class=\"chip warn\">外层未闭</span> 嗅探 " + (s.sniff_no || "") +
+        " · 包 " + (s.pack_code || "") + " · " + (s.block_reason || "封尾未闭合，禁止抽取内层") + "</li>";
+    });
+    if (kind === "nestjobs" || kind === "inners") {
+      jobs.forEach((j) => {
+        lis += "<li><span class=\"chip warn\">拒抽态</span> 作业 " + (j.job_no || "") +
+          " · 嗅探 " + (j.sniff_no || "") +
+          " · 展开详情内层个数不预填（有效个数=0），内层抽取提交全部退回</li>";
+      });
+    }
+    if (kind === "inners" && shadows.length) {
+      lis += "<li><span class=\"chip warn\">影子对象</span> 有 " + (data.shadow_count || shadows.length) +
+        " 条未闭衍生内层记录被挡在正式列表之外，不得混入正式核验</li>";
+    }
+    el.innerHTML = '<div class="chain-banner blocked"><h3>外层未闭阻断 · 内层抽取全部退回</h3>' +
+      "<ul>" + (lis || "<li>外层封尾未闭合，禁止抽取内层</li>") + "</ul>" +
+      '<div class="rule">' + (data.rule || "") + "</div></div>";
+  },
+  applyChainLock(formEl, data) {
+    if (!formEl) return;
+    if (data && data.extraction_allowed === false) {
+      formEl.classList.add("chain-locked");
+      formEl.dataset.chainLocked = "1";
+    } else {
+      formEl.classList.remove("chain-locked");
+      delete formEl.dataset.chainLocked;
+    }
+  },
+  async mountChainGuard(slug, kind, bannerId, formId) {
+    const banner = document.getElementById(bannerId);
+    const form = formId ? document.getElementById(formId) : null;
+    try {
+      const data = await this.chainGuard(slug);
+      this.renderChainBanner(banner, data, kind);
+      this.applyChainLock(form, data);
+      return data;
+    } catch (err) {
+      if (banner) banner.innerHTML = '<div class="chain-banner blocked"><h3>链路口径加载失败</h3><div>' +
+        (err.message || String(err)) + "</div></div>";
+      return null;
+    }
   }
 };
 NP.wireChrome();
